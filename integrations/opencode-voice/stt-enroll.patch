@@ -1,0 +1,239 @@
+diff --git a/index.js b/index.js
+index aa2007e..190b9b9 100644
+--- a/index.js
++++ b/index.js
+@@ -22,6 +22,8 @@
+ //   /stt-model            - select whisper model
+ //   /stt-language         - select transcription language
+ //   /stt-mic              - select microphone
++//   /stt-enroll           - record a voice sample and register it as a speaker
++//                           on a TSA-ASR server (POST {sttEndpoint}/profiles)
+ //   /tts-speak (leader+s)- read last response aloud
+ //   /tts-mode (leader+v) - toggle auto TTS on/off
+ //   /tts-stop (escape)   - stop playback
+@@ -166,6 +168,8 @@ export function createApi(context, kv) {
+     // modules call both paths; each must exist at its V1 location.
+     ui: {
+       toast: (toast) => context.ui.toast.show(toast),
++      // Free-text input dialog; resolves to undefined when cancelled (used by /stt-enroll).
++      prompt: (options) => context.ui.dialog.prompt(options),
+       dialog: dialogApi,
+       DialogSelect: dialogApi.DialogSelect,
+     },
+diff --git a/lib/stt.js b/lib/stt.js
+index fa6ea80..ef83850 100644
+--- a/lib/stt.js
++++ b/lib/stt.js
+@@ -217,6 +217,8 @@ let soxProc = null;
+ let soxStderr = "";
+ let recording = false;
+ let processing = false;
++// Set while the current recording is a voice sample for /stt-enroll: { id, name }.
++let enrollTarget = null;
+ 
+ function forceKillSox(logger) {
+   if (soxProc) {
+@@ -461,7 +463,8 @@ async function getApiModels(logger) {
+     if (!resp.ok) return [];
+     const data = await resp.json();
+     return (data.data || [])
+-      .filter((m) => m.id && /whisper/i.test(m.id))
++      // tsasr-<speaker>: one model per enrolled speaker on a TSA-ASR server
++      .filter((m) => m.id && /whisper|^tsasr-/i.test(m.id))
+       .map((m) => ({ value: m.id, label: m.id }));
+   } catch (err) {
+     logger?.log("STT", `Failed to fetch STT API models: ${err.message}`, "error");
+@@ -536,6 +539,104 @@ async function transcribeApi(kv, logger) {
+   }
+ }
+ 
++// ---- Speaker enrollment (TSA-ASR server: POST {sttEndpoint}/profiles) ----
++
++// "Bob Lee" -> { id: "Bob_Lee", name: "Bob Lee" }. The server accepts ids made of
++// letters, digits, "_" and "-" (max 64); the typed text is kept as display name.
++export function toProfileId(input) {
++  const name = String(input ?? "").trim().replace(/^tsasr-/, "");
++  const id = name
++    .replace(/\s+/g, "_")
++    .replace(/[^A-Za-z0-9_-]/g, "")
++    .slice(0, 64);
++  return { id, name };
++}
++
++function apiUrl(suffix) {
++  return sttApiEndpoint.endsWith("/") ? `${sttApiEndpoint}${suffix}` : `${sttApiEndpoint}/${suffix}`;
++}
++
++export async function enrollApi(target, logger) {
++  if (!sttApiEndpoint) return { error: "STT API not configured (sttEndpoint)" };
++  const wavFile = path.join(tmpDir, WAV_FILENAME);
++  if (!fs.existsSync(wavFile) || fs.statSync(wavFile).size <= 44) {
++    logger?.log("STT", `Enrollment recording missing or empty: ${wavFile}`, "warn");
++    return { error: "Recording is empty - no audio captured" };
++  }
++  try {
++    const audioBuffer = await fs.promises.readFile(wavFile);
++    const form = new FormData();
++    form.append("file", new Blob([audioBuffer], { type: "audio/wav" }), "enroll.wav");
++    form.append("profile", target.id);
++    if (target.name && target.name !== target.id) form.append("name", target.name);
++    const headers = {};
++    const apiKey = sttApiKeyEnv ? process.env[sttApiKeyEnv] : null;
++    if (apiKey) headers["Authorization"] = "Bearer " + apiKey;
++
++    logger?.log("STT", `Enrolling profile=${target.id} bytes=${audioBuffer.length}`, "debug");
++    const resp = await fetch(apiUrl("profiles"), {
++      method: "POST",
++      headers,
++      body: form,
++      // the server may have to load its speaker model first
++      signal: AbortSignal.timeout(120000),
++    });
++    const body = await resp.text();
++    let data = null;
++    try {
++      data = JSON.parse(body);
++    } catch {}
++    logger?.log("STT", `Enroll response status=${resp.status}`, resp.ok ? "debug" : "error");
++    if (!resp.ok) {
++      const detail = data?.detail ?? data?.error?.message;
++      const msg = typeof detail === "string" ? detail : detail ? JSON.stringify(detail) : "";
++      if (resp.status === 404) {
++        return { error: "Server has no /profiles endpoint - update the TSA-ASR server" };
++      }
++      return { error: msg || `Enroll failed (HTTP ${resp.status})` };
++    }
++    if (!data) return { error: "Server returned invalid JSON" };
++    return { data };
++  } catch (err) {
++    logger?.log("STT", `Enroll request failed: ${err.message}`, "error");
++    if (err.name === "TimeoutError" || err.name === "AbortError") {
++      return { error: "Enroll request timed out (120s)" };
++    }
++    return { error: `Enroll request failed: ${err.message}` };
++  }
++}
++
++async function doEnrollPipeline(kv, toast, logger) {
++  const target = enrollTarget;
++  processing = true;
++  try {
++    stopRecording(logger);
++    await waitForSoxExit(logger);
++    toast(`Enrolling ${target.id}...`);
++    const result = await enrollApi(target, logger);
++    if (result.error) {
++      toast(`Enroll failed: ${result.error}`, "error");
++      return;
++    }
++    const d = result.data;
++    const model = d.model || `tsasr-${target.id}`;
++    kv.set("stt.api.model", model);
++    const verb = d.created_new === false ? "Re-enrolled" : "Enrolled";
++    const secs = d.speech_seconds != null ? ` (${d.speech_seconds}s speech)` : "";
++    toast(
++      `${verb} ${target.id}${secs} - now using ${model}${d.warning ? `. ${d.warning}` : ""}`,
++      d.warning ? "warning" : "success",
++    );
++  } catch (err) {
++    logger?.log("STT", `Enroll pipeline error: ${err.message}`, "error");
++    toast(`Enroll error: ${err.message}`, "error");
++  } finally {
++    processing = false;
++    recording = false;
++    enrollTarget = null;
++  }
++}
++
+ // V2 has no composer append; the plugin adapter opens an editable review
+ // dialog prefilled with the transcript (Enter sends, Esc cancels).
+ async function appendTranscription(api, text, submit) {
+@@ -648,10 +749,14 @@ export function registerSTT(api, kv, complete, prompts, opts, logger) {
+           toast("STT busy, please wait...");
+           return;
+         }
+-        if (recording) {
++        if (recording && enrollTarget) {
++          // ctrl+r also finishes an /stt-enroll voice sample
++          doEnrollPipeline(kv, toast, logger);
++        } else if (recording) {
+           toast("Stopping, transcribing...");
+           doTranscribePipeline(kv, complete, api, toast, systemPrompt, false, logger);
+         } else {
++          enrollTarget = null;
+           startRecording(kv, backend, toast, logger, opts?.trimSilence);
+           if (recording) toast("Recording... press again to transcribe");
+         }
+@@ -674,6 +779,10 @@ export function registerSTT(api, kv, complete, prompts, opts, logger) {
+           toast("No recording in progress", "warning");
+           return;
+         }
++        if (enrollTarget) {
++          doEnrollPipeline(kv, toast, logger);
++          return;
++        }
+         toast("Stopping, transcribing...");
+         doTranscribePipeline(kv, complete, api, toast, systemPrompt, true, logger);
+       },
+@@ -686,6 +795,7 @@ export function registerSTT(api, kv, complete, prompts, opts, logger) {
+       onSelect() {
+         if (recording) {
+           recording = false;
++          enrollTarget = null;
+           forceKillSox(logger);
+           logger?.log("STT", "Recording cancelled", "debug");
+           toast("Recording cancelled");
+@@ -737,6 +847,53 @@ export function registerSTT(api, kv, complete, prompts, opts, logger) {
+         }
+       },
+     },
++    {
++      title: "STT: enroll a speaker (API)",
++      value: "stt.enroll",
++      description: "Record a voice sample, register it as a speaker and switch to it",
++      slash: { name: "stt-enroll" },
++      async onSelect() {
++        if (!sttApiEndpoint) {
++          toast("/stt-enroll needs sttEndpoint pointing at a TSA-ASR server", "warning");
++          return;
++        }
++        if (processing) {
++          toast("STT busy, please wait...");
++          return;
++        }
++        if (recording) {
++          if (enrollTarget) doEnrollPipeline(kv, toast, logger);
++          else toast("A dictation recording is running - finish it or /stt-stop first", "warning");
++          return;
++        }
++        let input;
++        try {
++          input = await api.ui.prompt({
++            title: "Enroll speaker",
++            description:
++              "Speaker name (letters, digits, _ or -). Next, speak alone for 10-30 s, then press ctrl+r or run /stt-enroll again to finish (/stt-stop cancels)",
++            value: "",
++          });
++        } catch (err) {
++          logger?.log("STT", `Enroll prompt failed: ${err.message}`, "error");
++          toast(`Cannot open input dialog: ${err.message}`, "error");
++          return;
++        }
++        if (input === undefined || input === null) return;
++        const target = toProfileId(input);
++        if (!target.id) {
++          toast("Speaker name must contain letters, digits, _ or -", "warning");
++          return;
++        }
++        enrollTarget = target;
++        startRecording(kv, backend, toast, logger, false);
++        if (recording) {
++          toast(`Recording voice for ${target.id}: speak 10-30 s, then ctrl+r to finish`);
++        } else {
++          enrollTarget = null;
++        }
++      },
++    },
+     {
+       title: "STT: select language",
+       value: "stt.language",

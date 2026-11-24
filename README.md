@@ -159,6 +159,9 @@ have **not** been tested against this server yet.
    * `ctrl+r` is the plugin's record key, which is why `session_rename` is set to `none`.
 5. **Use it:** `ctrl+r` starts recording, `ctrl+r` again stops, transcribes and opens the text for review (Enter sends it, Esc
    cancels). `ctrl+x` then `r` records and submits directly. `/stt-mic` picks the microphone.
+6. **Switch or add speakers from opencode (optional):** apply
+   [`integrations/opencode-voice/stt-enroll.patch`](integrations/opencode-voice/README.md) to the plugin. `/stt-enroll` records a
+   new voice and switches to it, and `/stt-model` then lists every `tsasr-*` speaker.
 
 If the plugin ever keeps an old version after an update, delete `~/.cache/opencode/packages/@renjfk/` and restart opencode.
 Only speech that matches the enrolled voice comes back; if nothing appears, check the `rejected` list from step 2 and lower the
