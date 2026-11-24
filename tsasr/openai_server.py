@@ -4,6 +4,9 @@
 
     POST /v1/audio/transcriptions   (multipart: file, model, language, response_format)
     GET  /v1/models                 (one entry per enrolled profile)
+    GET  /v1/profiles               (enrolled speakers with name / duration / dates / model id)
+    POST /v1/profiles               (multipart: file, profile, name, append) enroll or re-enroll a speaker
+    DELETE /v1/profiles/{id}        remove a speaker
 
 Served by run_server_openai.py next to the web UI (same port, same engine). Point any client that
 supports a custom OpenAI STT endpoint at  http://<host>:8001/v1
@@ -65,6 +68,59 @@ def add_openai_routes(app, engine, cfg: dict, auth, default_profile: Optional[st
         data = [{"id": f"tsasr-{p['id'] if isinstance(p, dict) else p}", "object": "model", "owned_by": "tsasr"}
                 for p in engine.store.list()]
         return {"object": "list", "data": data}
+
+    def profile_entry(pid: str) -> dict:
+        m = engine.store.meta(pid)
+        return {"id": pid, "model": f"tsasr-{pid}", "name": m.get("name", pid),
+                "duration_s": m.get("duration_s"), "created": m.get("created"), "updated": m.get("updated"),
+                "default": pid == fallback_profile}
+
+    def profile_id(raw: str) -> str:
+        # accept the model id too ("tsasr-alice" -> "alice"), so clients can pass back what they listed
+        pid = (raw or "").strip()
+        return pid[len("tsasr-"):] if pid.startswith("tsasr-") and len(pid) > len("tsasr-") else pid
+
+    @app.get("/v1/profiles", dependencies=[Depends(auth)])
+    async def list_profiles():
+        data = [profile_entry(p["id"]) for p in engine.store.list()]
+        return {"object": "list", "default": fallback_profile, "data": data}
+
+    @app.post("/v1/profiles", dependencies=[Depends(auth)])
+    async def enroll_profile(file: UploadFile = File(...), profile: str = Form(...),
+                             name: Optional[str] = Form(None), append: bool = Form(False)):
+        """Enroll a new target speaker from an uploaded clip (10-30 s of clean single-speaker speech works
+        best). Re-using an id replaces that voice, or extends it with append=true."""
+        pid = profile_id(profile)
+        data = await file.read()
+        if not data:
+            raise HTTPException(400, "empty audio file")
+        existed = engine.store.exists(pid) if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", pid) else False
+
+        def work():
+            return engine.enroll(pid, load_audio_bytes(data), append=append, display_name=name)
+
+        try:
+            async with gate:
+                result = await run_in_threadpool(work)
+        except (ValueError, KeyError) as e:
+            raise HTTPException(400, str(e))
+        except Exception as e:
+            log.exception("enroll failed")
+            raise HTTPException(500, f"{type(e).__name__}: {e}")
+        log.info("enrolled profile %s (%.1fs speech, %s)", pid, result["speech_seconds"],
+                 "appended" if append and existed else "replaced" if existed else "new")
+        return {**result, **profile_entry(pid), "created_new": not existed}
+
+    @app.delete("/v1/profiles/{pid}", dependencies=[Depends(auth)])
+    async def delete_profile(pid: str):
+        pid = profile_id(pid)
+        try:
+            if not engine.store.exists(pid):
+                raise HTTPException(404, f"profile {pid!r} not found")
+            await run_in_threadpool(engine.delete_profile, pid)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return {"deleted": pid}
 
     @app.post("/v1/audio/transcriptions", dependencies=[Depends(auth)])
     async def transcribe(file: UploadFile = File(...), model: Optional[str] = Form(None),

@@ -91,6 +91,17 @@ uv run python run_server_openai.py --profile alice          # UI: http://localho
   model that no longer loads falls back to `config.yaml`. Delete the file to reset to `config.yaml`.
 * **Client settings:** base URL `http://<PC-IP>:8001/v1`, API key = `server.token` (anything if no token), model = `tsasr-alice`
   (or `alice`). Any other model name (e.g. `whisper-1`) uses `--profile` / `openai.default_profile`. `GET /v1/models` lists profiles.
+* **Manage speakers over the API** (no browser needed). Each enrolled speaker is one model, so a client switches speaker by
+  changing `model`; new speakers show up without a restart.
+
+  ```powershell
+  curl.exe http://<PC-IP>:8001/v1/profiles                                                   # list: id, model, name, duration, dates, default
+  curl.exe -X POST http://<PC-IP>:8001/v1/profiles -F "file=@bob.wav" -F "profile=bob" -F "name=Bob"   # enroll -> model tsasr-bob
+  curl.exe -X DELETE http://<PC-IP>:8001/v1/profiles/bob                                    # remove
+  ```
+
+  The clip should hold 10-30 s of clean speech from that one person (at least `enrollment.min_speech_seconds`). Re-using an id
+  replaces the voice; add `-F "append=true"` to extend it instead. `profile` may also be given as `tsasr-bob`.
 * `response_format`: `json`, `text`, `verbose_json` (adds per-segment scores and the rejected segments). Not streaming: the
   client uploads a finished clip. Browser-recorded clips (webm/opus) need `ffmpeg` on the PATH.
 * Plain HTTP by default (chat backends call it server-to-server). `--ssl` serves the certificate from `scripts/make_cert.py`,
