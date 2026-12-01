@@ -22,6 +22,7 @@ WHEELCHAIR_DEFAULTS = {
     "speaker_threshold": 0.6,   # stricter gate for direction words; separate from the shared similarity_threshold
     "command_threshold": 0.6,   # direction word vs. that word's enrolled clips (mean of top-2 similarities)
     "short_command_s": 1.5,     # utterances up to this long are speaker-checked by the short-command gate
+    "stt_long": None,           # config.yaml stt preset for sentences that go to the LLM (e.g. whisper_large_v3); null = shared STT
     "profile": None,            # default voice profile for /ws/wheelchair/audio (else openai.default_profile)
     "audio_timeout_s": 1.0,     # no audio chunk for this long -> heartbeat "down"
     "degraded_hold_s": 10.0,    # a speaker/STT failure keeps the state "degraded" this long

@@ -38,6 +38,7 @@ from .kws import FastStopMemo, StopDetector, build_kws, fast_stop_event
 from .lexicon import Lexicon
 from .session import WheelchairSession
 from .speaker import CommandVoices, ShortCommandGate
+from .stt_long import LongStt
 
 log = logging.getLogger("tsasr.wheelchair")
 
@@ -88,6 +89,9 @@ def create_wheelchair_app(cfg: dict) -> FastAPI:
     gate = ShortCommandGate(engine, voices, wcfg["speaker_threshold"], wcfg["command_threshold"],
                             wcfg["short_command_s"])
 
+    # ---- second STT for the dialogue path (§1, §5): null = the shared control STT does everything
+    long_stt = LongStt(engine, wcfg["stt_long"]) if wcfg.get("stt_long") else None
+
     # ---- event bus + heartbeat ---------------------------------------------------------
     bus = EventBus(log_path=resolve_path(wcfg["event_log"]) if wcfg.get("event_log") else None)
     health_state = Health(audio_timeout_s=float(wcfg["audio_timeout_s"]),
@@ -117,11 +121,19 @@ def create_wheelchair_app(cfg: dict) -> FastAPI:
                     bus.publish(health_state.heartbeat())
                     await asyncio.sleep(period)
 
-            task = asyncio.create_task(heartbeat())
+            tasks = [asyncio.create_task(heartbeat())]
+            idle_s = float((cfg.get("server") or {}).get("idle_unload_s") or 0)
+            if long_stt is not None and idle_s > 0:
+                async def reaper():  # same idle rule as the engine's models
+                    while True:
+                        await asyncio.sleep(min(30.0, max(5.0, idle_s / 4)))
+                        await asyncio.to_thread(long_stt.unload_if_idle, idle_s)
+                tasks.append(asyncio.create_task(reaper()))
             try:
                 yield
             finally:
-                task.cancel()
+                for t in tasks:
+                    t.cancel()
                 bus.close()
 
     app.router.lifespan_context = lifespan
@@ -137,6 +149,7 @@ def create_wheelchair_app(cfg: dict) -> FastAPI:
             "profiles": [p["id"] for p in engine.store.list()],
             "wheelchair": wcfg,
             "event_subscribers": bus.subscribers,
+            "stt_long": long_stt.describe() if long_stt is not None else None,
             **health_state.snapshot(),
         }
 
@@ -230,7 +243,7 @@ def create_wheelchair_app(cfg: dict) -> FastAPI:
         memo = FastStopMemo()
         try:
             sess = await asyncio.to_thread(WheelchairSession, engine, profile, router, bus, health_state, sid,
-                                           language, memo, gate)
+                                           language, memo, gate, long_stt)
             detector = StopDetector(kws_backends) if kws_backends else None
         except Exception as e:
             await ws.send_json({"type": "error", "message": f"{type(e).__name__}: {e}"})
@@ -325,6 +338,7 @@ def create_wheelchair_app(cfg: dict) -> FastAPI:
             in_q.put(None)
             kws_q.put(None)
             await asyncio.to_thread(thread.join)
+            await asyncio.to_thread(sess.close)  # let pending dialogue transcriptions finish
             if kws_thread is not None:
                 await asyncio.to_thread(kws_thread.join)
 

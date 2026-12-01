@@ -70,7 +70,7 @@
 - `stop` 事件的 `speaker_match` / `speaker_score` 为 `null`（未校验）。
 - `rule` 字段说明命中了词表中的哪一条规则（§3）。
 - **`ttl_ms`**：命令的"年龄"从**说完**（`t_audio_end`）算起，不是从开始说算起——否则说话本身的时长和句末静音等待（`min_silence_ms`）就会把 ttl 用掉。本服务在 `t_emit - t_audio_end > ttl_ms / 1000` 时不发该命令，只记日志（心跳短暂报 `degraded: command_expired`）；轮椅侧收到后再按自己的时钟校验一次。
-- 心跳 `reasons` 取值：`no_audio_source`、`no_audio`、`stop_path_missing`（停止词快路径未启用，见 §4.1）→ `down`；`speaker_backend_error`、`speaker_filter_off`、`stt_error`、`command_expired`、`pipeline_error` → `degraded`。
+- 心跳 `reasons` 取值：`no_audio_source`、`no_audio`、`stop_path_missing`（停止词快路径未启用，见 §4.1）→ `down`；`speaker_backend_error`、`speaker_filter_off`、`stt_error`、`stt_long_error`、`command_expired`、`kws_lagging`、`pipeline_error` → `degraded`。
 - 所有非心跳事件可同时写入 JSONL 文件（`wheelchair.event_log`），供离线分析。
 - 本服务**不做**运动判断，只给 `intent` + 置信度，阈值由轮椅侧配置。
 
@@ -156,6 +156,10 @@
 注意：
 - **SenseVoice 不支持马来语**（只支持中、粤、英、日、韩）。sherpa-onnx 也没有现成的马来语 KWS 模型。马来语控制词只能用 Whisper 兜底（延迟远超 800 ms）或自训 KWS，因此列为二期。马来语在一期只出现在对话链路（Whisper）。
 - **需要两个 STT 同时在线**（控制 STT + 长句 STT）。现有 `Engine` 每种 kind 只有一个活动实例，因此在 `tsasr/wheelchair/` 中新增第二个 STT 槽（如 `stt_long`），不改现有 `stt` 的行为。显存需求相应增加，见 §8。
+  - **实现（`tsasr/wheelchair/stt_long.py`）**：`wheelchair.stt_long` 填 `config.yaml` 里 `presets.stt` 的一个键（如 `whisper_large_v3`）；为 `null` 时与原来一样只用共用 STT。第二个模型首次使用时加载，空闲 `server.idle_unload_s` 后卸载。控制 STT 仍是共用的 `use.stt`（应选快的，如 SenseVoice）。
+  - **分工**：时长 > `short_command_s` 的句子直接交给长句 STT（停止词由快路径负责，长句不可能是方向词）；短句先用控制 STT 识别，**是指令就直接发**，不是指令才交给长句 STT 重新识别后发给 LLM。**指令只来自控制 STT**，长句 STT 的结果一律作为 `utterance`（`route: llm`）。事件里 `stt` 为 `control` / `long`，并带 `stt_model`、`stt_ms`。
+  - **长句 STT 在每个音频源自己的对话线程里运行**，再慢也不会拖住后面的指令（测试：长句模型忙 2.5 s 期间，"左转"仍在说完后 328 ms 发出）。
+  - 长句 STT 出错 → 退回控制 STT 的结果，心跳 `degraded: stt_long_error`。
 - Edge-TTS 依赖公网，与"内网不接公网"矛盾，TTS 只选本地模型。TTS 在**轮椅本机**播放；本服务提供 TTS 合成接口，由 LLM 侧 / 轮椅侧调用。
 
 ## 6. 验收测试

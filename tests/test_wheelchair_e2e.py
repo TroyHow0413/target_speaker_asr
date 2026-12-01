@@ -36,6 +36,7 @@ def make_cfg(tmp: str) -> dict:
     cfg = load_wheelchair_config(str(ROOT / "config_wheelchair.yaml"))
     cfg["plugins"] = ["fake_backends"]
     cfg["use"] = {"vad": "energy", "speaker": "fake_tone", "stt": "fake_tone", "denoiser": "none"}
+    cfg["presets"].setdefault("stt", {})["fake_long"] = {"name": "fake_tone_long", "params": {}}
     cfg["profiles_dir"] = os.path.join(tmp, "profiles")
     cfg["state_file"] = os.path.join(tmp, "state.json")
     cfg["history_file"] = os.path.join(tmp, "history.json")
@@ -45,7 +46,7 @@ def make_cfg(tmp: str) -> dict:
     w = cfg["wheelchair"]
     w.update({"event_log": os.path.join(tmp, "events.jsonl"), "kws": [{"name": "fake_tone", "lang": "zh"}],
               "heartbeat_hz": 10,
-              "audio_timeout_s": 0.5, "degraded_hold_s": 2.0, "profile": "target"})
+              "audio_timeout_s": 0.5, "degraded_hold_s": 2.0, "profile": "target", "stt_long": "fake_long"})
     return cfg
 
 
@@ -165,11 +166,11 @@ def main():
         check("bystander's 左转 -> no command, only a refused utterance",
               sum(c["intent"] == "turn_left" for c in cmds) == 1 and
               any(u.get("rejected_intent") == "turn_left" and u["reason"] == "speaker_mismatch" for u in utts), utts)
-        oks = [u for u in utts if u["text"] == "好的"]
+        oks = [u for u in utts if u["text"].endswith("好的")]
         check("short talk: target's goes to the LLM, bystander's is dropped",
               len(oks) == 1 and oks[0]["route"] == "llm" and oks[0]["speaker_match"] is True, oks)
-        check("long sentence -> utterance route llm", any(u["route"] == "llm" and u["text"] == "帮我打开窗户"
-                                                         for u in utts), utts)
+        check("not-a-command sentence -> LLM, re-transcribed by the long STT",
+              any(u["route"] == "llm" and u["text"] == "[long] 帮我打开窗户" and u["stt"] == "long" for u in utts), utts)
         left = next(c for c in cmds if c["intent"] == "turn_left")
         # the tone starts 0.5 s into the clip; VAD pre-roll may move the start up to ~0.25 s earlier
         exp = t0 + 0.5
@@ -199,6 +200,35 @@ def main():
               sum(c["intent"] == "stop" for c in cmds) == 1, cmds)
         check("speaker down: heartbeat degraded", any(b["state"] == "degraded" and "speaker_backend_error"
                                                       in b["reasons"] for b in beats), {b["state"] for b in beats})
+        # 3) dialogue path in parallel: a long sentence, then a command right after it ----------------
+        events, beats = [], []
+        fb.LONG_DELAY_S = 2.5   # still busy with the sentence when the command arrives
+        asyncio.run(stream(clip([(400, 2.0), (None, 0.6), (300, 0.8), (None, 2.5), (660, 2.0), (None, 1.5)]),
+                           events, beats))
+        fb.LONG_DELAY_S = 1.0
+        print("events:", *[json.dumps(e, ensure_ascii=False) for e in events], sep="\n  ")
+        long_u = [e for e in events if e["type"] == "utterance" and "天气" in e["text"]]
+        left = [e for e in events if e.get("intent") == "turn_left"]
+        check("long sentence goes straight to the long STT", len(long_u) == 1 and long_u[0]["stt"] == "long"
+              and long_u[0]["text"].startswith("[long]") and long_u[0]["speaker_match"] is True, long_u)
+        check("command right after a long sentence is not held up by the slow long STT",
+              left and left[0]["t_emit"] - left[0]["t_audio_end"] < 0.8 and long_u
+              and left[0]["t_emit"] < long_u[0]["t_emit"], (left, long_u))
+        check("bystander's long talk is dropped", not any("随便" in e.get("text", "") for e in events), events)
+
+        # 4) long STT broken: falls back to the control STT, heartbeat degraded ------------------------
+        fb.FAIL_LONG = True
+        events, beats = [], []
+        asyncio.run(stream(clip([(400, 2.0), (None, 1.5)]), events, beats))
+        fb.FAIL_LONG = False
+        fall = [e for e in events if e["type"] == "utterance"]
+        check("long STT failure -> control STT transcript", len(fall) == 1 and fall[0]["stt"] == "control"
+              and fall[0]["text"] == "今天天气不错我们出去走走", fall)
+        check("long STT failure -> heartbeat degraded",
+              any("stt_long_error" in b["reasons"] for b in beats), {tuple(b["reasons"]) for b in beats})
+        health = requests.get(f"http://127.0.0.1:{PORT}/wheelchair/health").json()
+        check("health shows the long STT slot", health["stt_long"]["backend"] == "fake_tone_long", health["stt_long"])
+
         server.should_exit = True
         th.join(5)
     finally:

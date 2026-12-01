@@ -39,6 +39,16 @@ class CommandRouter:
         self.speaker_threshold = float(speaker_threshold)
         self.ttl_ms = int(ttl_ms)
 
+    @staticmethod
+    def utterance_event(text: str, lang: Optional[str], speaker_score: Optional[float],
+                        speaker_match: Optional[bool], t_audio_start: Optional[float],
+                        t_audio_end: Optional[float]) -> dict:
+        """Dialogue path: a sentence for the LLM. Never a command - commands only come from the control path."""
+        return {"type": "utterance", "text": text, "lang": lang, "speaker_match": speaker_match,
+                "speaker_score": _r(speaker_score), "route": "llm",
+                "t_audio_start": _r(t_audio_start, 3), "t_audio_end": _r(t_audio_end, 3),
+                "t_emit": _r(time.time(), 3)}
+
     def route(self, text: str, lang: Optional[str], speaker_score: Optional[float], t_audio_start: float,
               t_emit: Optional[float] = None, asr_conf: Optional[float] = None,
               context: bool = False, t_audio_end: Optional[float] = None,

@@ -16,6 +16,10 @@ wheelchair:
   speaker_threshold: 0.6  # §4.2: direction words need this speaker score (stricter than pipeline.similarity_threshold)
   command_threshold: 0.6  # §4.2: direction word vs. its enrolled command clips (POST /wheelchair/commands/<profile>/<intent>)
   short_command_s: 1.5    # utterances up to this long go through the short-command speaker gate
+  # §1/§5 dialogue path: a second, more accurate STT (a preset key from config.yaml presets.stt) for sentences
+  # that go to the LLM; runs on its own thread so it never delays commands. Commands always use the shared
+  # `use.stt` (pick a fast one, e.g. sensevoice_funasr). null = the shared STT does both. Costs extra (V)RAM.
+  stt_long: null          # e.g. whisper_large_v3 (also covers Malay)
   profile: null           # default voice for /ws/wheelchair/audio (null = openai.default_profile; or pass ?profile=)
   audio_timeout_s: 1.0    # §4.3: no audio for this long -> heartbeat "down"
   degraded_hold_s: 10.0   # a speaker / STT failure keeps "degraded" this long

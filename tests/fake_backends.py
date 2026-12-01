@@ -11,9 +11,11 @@ from tsasr.base import SAMPLE_RATE, SpeakerEncoder, STT, Transcript
 from tsasr.registry import register
 from tsasr.wheelchair.kws import KwsBackend, KwsStream, register_kws
 
-TEXT = {300: "左转", 320: "停", 340: "帮我打开窗户", 360: "turn right", 380: "好的",
-        600: "左转", 620: "停", 640: "好的"}
+TEXT = {300: "左转", 320: "停", 340: "帮我打开窗户", 360: "turn right", 380: "好的", 400: "今天天气不错我们出去走走",
+        600: "左转", 620: "停", 640: "好的", 660: "随便聊聊"}
 FAIL_SPEAKER = False  # tests flip this to simulate a broken speaker backend
+FAIL_LONG = False     # ... and a broken long-sentence STT
+LONG_DELAY_S = 1.0    # the long-sentence STT is deliberately slow
 
 
 def tone(freq: float, seconds: float, amp: float = 0.3) -> np.ndarray:
@@ -70,6 +72,20 @@ class _FakeKwsStream(KwsStream):
             self.fired = True
             return ["停"]
         return []
+
+
+@register("stt", "fake_tone_long")
+class FakeLongSTT(STT):
+    """Slow "accurate" STT for the dialogue path: same text, prefixed with [long]."""
+
+    def transcribe(self, audio, language=None):
+        import time
+        if FAIL_LONG:
+            raise RuntimeError("simulated long STT failure")
+        time.sleep(LONG_DELAY_S)
+        hz = int(round(dominant_hz(audio) / 10.0)) * 10
+        text = TEXT.get(hz, "")
+        return Transcript(text=f"[long] {text}" if text else "", language="zh")
 
 
 @register("stt", "fake_tone")
