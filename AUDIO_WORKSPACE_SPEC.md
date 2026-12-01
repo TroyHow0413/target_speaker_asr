@@ -179,6 +179,33 @@
 
 先做录音回放离线评测集（目标说话人 + 干扰人 + 电机噪声叠加，音频带采集时间戳），再上实机。
 
+### 6.1 评测集与工具
+
+**录音目录约定**（每个文件只录一句；文件名决定标注，不用另写表格）：
+
+```
+<dataset>/
+  enroll/target.wav                          目标用户 5–30 s（中+英），用来建声纹
+  commands/<intent>/*.wav                    目标用户每个控制词 3–5 遍，每段一次（§4.2）
+  <角色>-<人名>/<条件>/<intent>_<语言>_<编号>.wav
+      角色 target | other；条件 static | moving | …（可省略这一层，默认 static）
+      intent 为 §3 的指令名，或 none（日常说话 / 电视，不应触发任何指令）
+例：target-troy/static/turn_left_zh_01.wav、other-amy/moving/stop_en_03.wav、other-tv/static/none_zh_01.wav
+```
+
+**建议录制量（一期起步）**：目标用户每个指令 × 中英 × 静止/行驶 各 10 遍；至少 3 名路人，每人每个方向词 5 遍、停止词 5 遍；日常说话 + 电视声共 ≥ 30 分钟（用于"误触发次/小时"）。行驶中录一段 ≥ 5 分钟的纯电机噪声放到 `noise/`。
+
+**工具**：
+1. `python scripts/wheelchair_dataset.py manifest <dataset>`：扫描目录生成 `manifest.jsonl`，命名不符的文件会列出。
+2. `python scripts/wheelchair_dataset.py mix <dataset> --snr 10 5 0 --noise <dataset>/noise`：按语音能量把噪声叠加到指定信噪比，生成 `mixed/` 和 `manifest_mixed.jsonl`。还没有真实噪声时可用 `--synthetic motor wind` 临时代替（合成噪声不能代替实测）。
+3. `python scripts/eval_wheelchair.py <dataset>`：用与线上完全相同的代码（会话、停止词快路径、路由）逐条回放，输出 `eval/report.md`（§6 各项与目标对照、按指令时长和噪声分档）、`report.json`、`clips.jsonl`（每条的事件和判定）、`scores.csv`。使用临时声纹，不碰共用的 `profiles/`。
+4. **阈值标定**：报告里单独对声纹分数做阈值扫描（整体声纹分数对应 `speaker_threshold`，指令片段分数对应 `command_threshold`），给出 EER 和"FAR ≤ 1% 的最低阈值"。用它替换 §4.2 里 0.6 的占位值。
+5. 停止词模型单独评测：`scripts/eval_kws.py`（§4.1）。
+
+**评测方法说明**：回放比实时快，延迟按"事件触发时的音频位置 − 语音结束位置 + 该块处理时间"重建，前提是处理速度跟得上实时（报告里给出最慢一条的实时倍数，必须 > 1）。不含网络和麦克风缓冲；TTL 规则在离线回放中不生效。
+
+**已发现并修正**：事件里的 `t_audio_end` 原来是 VAD 分段的结束时间，含 `speech_pad_ms`（200 ms）的尾部静音，导致按事件算的延迟和 TTL 年龄都少算约 200 ms。现在改为语音真正结束的时间。按此口径（假模型、STT 耗时为 0），`min_silence_ms: 400` 时方向词约 500 ms；默认 500 ms 时约 600 ms，再加上真实 STT 耗时，离 800 ms 目标的余量不大，需实测后再决定是否调低 `min_silence_ms`。
+
 ## 7. 开发清单（建议顺序，全部在 `wheelchair` 分支）
 
 1. 搭骨架：`tsasr/wheelchair/`、`run_server_wheelchair.py`、`config_wheelchair.yaml`；确认与现有服务可分别启动、互不影响（§0）。

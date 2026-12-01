@@ -28,6 +28,17 @@ from .stt_long import LongStt
 log = logging.getLogger("tsasr.wheelchair.session")
 
 
+def speech_end(audio: np.ndarray) -> float:
+    """Seconds into `audio` where speech ends: end of the last 20 ms frame within 35 dB of the loudest frame."""
+    n = SAMPLE_RATE // 50
+    fr = audio[: audio.size // n * n].reshape(-1, n)
+    if not fr.size:
+        return audio.size / SAMPLE_RATE
+    db = 20 * np.log10(np.sqrt((fr ** 2).mean(axis=1)) + 1e-9)
+    loud = np.nonzero(db > db.max() - 35)[0]
+    return (loud[-1] + 1) * n / SAMPLE_RATE if loud.size else audio.size / SAMPLE_RATE
+
+
 class StreamClock:
     """Maps a position in the audio stream (seconds since the first sample fed) to Unix time."""
 
@@ -168,7 +179,9 @@ class WheelchairSession:
         return res, {"score": score, "speaker_ok": ok, "speaker_ref": ref}
 
     def _utterance(self, audio: np.ndarray, t0: float, t1: float) -> None:
-        t_start, t_end = self.clock.unix(t0), self.clock.unix(t1)
+        # t1 is the segment end, which includes the VAD's trailing pad (speech_pad_ms of silence). Latency and
+        # the ttl are measured from the end of the speech itself, so find it in the audio.
+        t_start, t_end = self.clock.unix(t0), self.clock.unix(t0 + speech_end(audio))
         p = self.pipe.p
         short_s = self.gate.short_command_s if self.gate is not None else 1.5
         if self._dialog is not None and (t1 - t0) > short_s:
