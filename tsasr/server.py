@@ -76,6 +76,7 @@ def create_app(cfg: dict, openai: bool = False, default_profile: Optional[str] =
             t.cancel()
 
     app = FastAPI(title="Target Speaker ASR", lifespan=lifespan)
+    app.state.engine = engine  # lets add-on apps (tsasr.wheelchair) share the loaded models
 
     def auth(x_token: Optional[str] = Header(None), token_q: Optional[str] = Query(None, alias="token"),
              authorization: Optional[str] = Header(None)):

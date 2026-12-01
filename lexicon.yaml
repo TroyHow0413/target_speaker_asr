@@ -1,0 +1,64 @@
+# Wheelchair control-word lexicon (AUDIO_WORKSPACE_SPEC.md §3). Hot-reloaded: edits apply on the next
+# utterance, no restart. A broken edit is rejected and the previous lexicon stays active (see the log).
+
+match:
+  languages: [zh, en]        # Malay (ms) is phase 2: its entries below are ignored until "ms" is listed here
+  max_zh_chars: 4            # whole-utterance rule: after dropping fillers, at most this many Chinese characters
+  max_en_words: 3            # ... and at most this many English words; longer = normal speech -> `utterance`
+  fuzzy_min: 0.8             # 0..1 similarity needed for a fuzzy hit (1.0 = exact only)
+  # Dropped before matching ("请向左转一下" -> "向左转", "turn left please" -> "turn left").
+  fillers_zh: [请, 麻烦, 一下, 吧, 啊, 呀, 嗯, 了, 呢, 哦]
+  fillers_en: [please, uh, um, er, hey, okay, ok, now]
+
+# intent -> settings + phrases per language.
+#   speaker:    true = needs the target speaker's voice (direction words); false = anyone (stop)
+#   path:       fast = also handled by the streaming KWS stop path (§4.1); normal = control path only
+#   contextual: true = only matched while the wheelchair side asks for it (yes/no during a confirm prompt, phase 2)
+intents:
+  stop:
+    speaker: false
+    path: fast
+    phrases:
+      zh: [停, 停下, 停车, 刹车, 别动]
+      en: [stop]               # "halt" removed: the English KWS fired it on ordinary Chinese speech
+      ms: [berhenti, henti]
+  turn_left:
+    speaker: true
+    phrases:
+      zh: [向左, 左转, 向左转, 往左]
+      en: [turn left, go left]
+      ms: [belok kiri, kiri]
+  turn_right:
+    speaker: true
+    phrases:
+      zh: [向右, 右转, 向右转, 往右]
+      en: [turn right, go right]
+      ms: [belok kanan, kanan]
+  forward:
+    speaker: true
+    phrases:
+      zh: [前进, 往前, 向前]
+      en: [go forward, forward, move forward]
+      ms: [maju, ke depan]
+  backward:
+    speaker: true
+    phrases:
+      zh: [后退, 往后, 倒车]
+      en: [go back, reverse, move back, backward]
+      ms: [undur, ke belakang]
+  confirm:
+    speaker: true
+    phrases:
+      zh: [确认, 确定]
+      en: [confirm]
+      ms: [ya]
+    contextual_phrases:
+      en: ["yes"]            # quote yes/no/on/off: YAML would read them as true/false
+  cancel:
+    speaker: true
+    phrases:
+      zh: [取消]
+      en: [cancel]
+      ms: [batal, tidak]
+    contextual_phrases:
+      en: ["no"]

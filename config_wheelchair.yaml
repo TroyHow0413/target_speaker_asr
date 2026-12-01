@@ -1,0 +1,50 @@
+# Wheelchair voice-command server (run_server_wheelchair.py).
+# Starts from `base_config` (model presets, pipeline defaults, profiles, saved UI state) and overrides only
+# what is listed here. Models are NOT configured separately: the wheelchair server uses the same models and
+# settings as the existing server (same config.yaml, same models/active_state.json, same profiles).
+base_config: config.yaml
+
+server:
+  preload: false          # don't hold GPU memory unless used (the OpenAI server may be running too)
+
+wheelchair:
+  host: 0.0.0.0
+  port: 8020
+  heartbeat_hz: 5         # §2: 5-10 Hz
+  ttl_ms: 1000            # §2: commands older than this are not emitted
+  lexicon: lexicon.yaml   # §3, hot-reloaded
+  speaker_threshold: 0.6  # §4.2: direction words need this speaker score (stricter than pipeline.similarity_threshold)
+  command_threshold: 0.6  # §4.2: direction word vs. its enrolled command clips (POST /wheelchair/commands/<profile>/<intent>)
+  short_command_s: 1.5    # utterances up to this long go through the short-command speaker gate
+  profile: null           # default voice for /ws/wheelchair/audio (null = openai.default_profile; or pass ?profile=)
+  audio_timeout_s: 1.0    # §4.3: no audio for this long -> heartbeat "down"
+  degraded_hold_s: 10.0   # a speaker / STT failure keeps "degraded" this long
+  event_log: models/wheelchair_events.jsonl   # every non-heartbeat event, for offline analysis (null = off)
+
+  # §4.1 stop-word fast path: streaming keyword spotters, CPU, one per language. Keywords = the lexicon's
+  # stop phrases (restart after changing them). Until this is set the heartbeat reports
+  # "down: stop_path_missing". Needs `uv sync --extra sherpa ...` and the models from
+  # https://github.com/k2-fsa/sherpa-onnx/releases/tag/kws-models (unpack into models/).
+  # Keywords are tokenised with sherpa_onnx.text2token, which needs `pypinyin` (also for English); without it,
+  # give pre-tokenised lines instead, e.g.  keywords: ["t íng @停", "t íng x ià @停下", "sh ā ch ē @刹车"].
+  # Measured (2026-12-01, synthesized speech, CPU): every stop word detected, but ~440 ms after the word ends
+  # (max 560 ms) - the released models only have a chunk-16 encoder. Phase-1 target: P95 < 500 ms (spec §4.1).
+  # Check with scripts/eval_kws.py.
+  kws: null
+  # kws:
+  #   - name: sherpa_onnx
+  #     lang: zh
+  #     tokens_type: ppinyin
+  #     tokens:  models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/tokens.txt
+  #     encoder: models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/encoder-epoch-12-avg-2-chunk-16-left-64.onnx
+  #     decoder: models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/decoder-epoch-12-avg-2-chunk-16-left-64.onnx
+  #     joiner:  models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/joiner-epoch-12-avg-2-chunk-16-left-64.onnx
+  #     keywords_threshold: 0.25    # lower = more sensitive (fewer misses, more false stops)
+  #   - name: sherpa_onnx
+  #     lang: en
+  #     tokens_type: bpe
+  #     bpe_model: models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/bpe.model
+  #     tokens:  models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/tokens.txt
+  #     encoder: models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/encoder-epoch-12-avg-2-chunk-16-left-64.onnx
+  #     decoder: models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/decoder-epoch-12-avg-2-chunk-16-left-64.onnx
+  #     joiner:  models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/joiner-epoch-12-avg-2-chunk-16-left-64.onnx
