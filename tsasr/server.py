@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from .audio import load_audio_bytes
 from .config import ROOT, load_config, resolve_path
 from .custom_models import extract_model_zip
-from .engine import Engine
+from .engine import ACTIVE_ALIAS, Engine
 from .openai_server import add_openai_routes
 
 log = logging.getLogger("tsasr")
@@ -112,9 +112,19 @@ def create_app(cfg: dict, openai: bool = False, default_profile: Optional[str] =
             raise HTTPException(400, str(e))
         return engine.describe()["pipeline"]
 
+    @app.post("/api/active_profile", dependencies=[Depends(auth)])
+    async def set_active_profile(body: Dict[str, Any]):
+        """Speaker used by model "tsasr-active" on the OpenAI API ({"profile": null} clears it)."""
+        try:
+            return {"active_profile": engine.set_active_profile(body.get("profile"))}
+        except (KeyError, ValueError) as e:
+            raise HTTPException(400, str(e))
+
     @app.post("/api/enroll", dependencies=[Depends(auth)])
     async def enroll(profile: str = Form(...), append: bool = Form(False),
                      name: Optional[str] = Form(None), file: UploadFile = File(...)):
+        if profile.strip() == ACTIVE_ALIAS:
+            raise HTTPException(400, f"'{ACTIVE_ALIAS}' is reserved (model 'tsasr-{ACTIVE_ALIAS}'); pick another profile id")
         data = await file.read()
 
         def work():

@@ -9,7 +9,7 @@
       "environment": {
         "PYTHONUTF8": "1",
         "VOICEMODE_STT_BASE_URLS": "http://127.0.0.1:8001/v1",
-        "VOICEMODE_STT_MODEL": "tsasr-YOUR_PROFILE",
+        "VOICEMODE_STT_MODEL": "tsasr-active",
         "VOICEMODE_STT_AUDIO_FORMAT": "wav",
         "VOICEMODE_SKIP_TTS": "true",
         "VOICEMODE_SILENCE_THRESHOLD_MS": "3000",

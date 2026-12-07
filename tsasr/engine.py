@@ -23,6 +23,8 @@ from .pipeline import TUNABLE, Pipeline, PipelineParams, extract_speech
 from .profiles import ProfileStore
 from .registry import KINDS
 
+ACTIVE_ALIAS = "active"  # model "tsasr-active" = whichever profile is active; reserved as a profile id
+
 
 # What the web UI offers for tweaking a backend's model / device after picking it.
 # model_param = name of the constructor argument holding the model; models = suggestions
@@ -80,6 +82,8 @@ class Engine:
         self._state_path = Path(resolve_path(cfg.get("state_file", "models/active_state.json")))
         self._pipeline_overrides: Dict[str, object] = {}
         self._from_state: set = set()
+        # speaker that model "tsasr-active" transcribes (picked in the web UI or via the API; survives a restart)
+        self.active_profile: Optional[str] = None
         self._load_state()
 
         # idle offload: models are loaded lazily by get(), so dropping them is safe at any time
@@ -142,6 +146,12 @@ class Engine:
                                     "preset": spec.get("preset") if spec.get("preset") in
                                     ((self.cfg.get("presets") or {}).get(kind) or {}) else None}
                 self._from_state.add(kind)
+        active = data.get("active_profile")
+        try:
+            if isinstance(active, str) and self.store.exists(active):
+                self.active_profile = active
+        except ValueError:
+            pass
         try:
             self.update_defaults(save=False, **(data.get("pipeline") or {}))
         except (ValueError, TypeError):
@@ -153,6 +163,8 @@ class Engine:
     def _save_state(self) -> None:
         data = {"specs": {k: self.specs[k] for k in KINDS if self.specs[k] != self._config_specs[k]},
                 "pipeline": self._pipeline_overrides}
+        if self.active_profile:
+            data["active_profile"] = self.active_profile
         try:
             self._state_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self._state_path.with_suffix(".tmp")
@@ -310,6 +322,9 @@ class Engine:
     def enroll(self, pid: str, audio: np.ndarray, append: bool = False,
                display_name: Optional[str] = None) -> dict:
         self.store._dir(pid)  # validates id
+        if pid == ACTIVE_ALIAS:
+            raise ValueError(f"'{ACTIVE_ALIAS}' is reserved (model 'tsasr-{ACTIVE_ALIAS}' means the active profile); "
+                             "pick another profile id.")
         if append and self.store.exists(pid):
             audio = np.concatenate([self.store.load_audio(pid),
                                     np.zeros(int(0.5 * SAMPLE_RATE), np.float32), audio])
@@ -366,6 +381,20 @@ class Engine:
             self.store.delete(pid)
             for k in [k for k in self._emb_cache if k[0] == pid]:
                 del self._emb_cache[k]
+            if self.active_profile == pid:
+                self.active_profile = None
+                self._save_state()
+
+    def set_active_profile(self, pid: Optional[str]) -> Optional[str]:
+        """Choose the speaker for model "tsasr-active" (None clears it). Takes effect on the next request."""
+        pid = (pid or "").strip() or None
+        if pid is not None and not self.store.exists(pid):  # exists() also rejects invalid ids
+            raise KeyError(f"profile {pid!r} not found")
+        with self._lock:
+            self.active_profile = pid
+            self._save_state()
+        logging.getLogger("tsasr.engine").info("active profile: %s", pid or "none")
+        return pid
 
     # ---- sessions / introspection -----------------------------------------
     def new_session(self, profile_id: str, language: Optional[str] = None) -> Pipeline:
@@ -388,6 +417,7 @@ class Engine:
             "preset_specs": {k: {key: {"name": v["name"], "params": v.get("params") or {}}
                                  for key, v in (presets_cfg.get(k) or {}).items()} for k in KINDS},
             "profiles": self.store.list(),
+            "active_profile": self.active_profile,
             "history": self.history.list(),  # custom models used before (most recent first)
             "pipeline": dataclasses.asdict(self.defaults),
             # where each loaded model actually runs (None = not loaded yet)

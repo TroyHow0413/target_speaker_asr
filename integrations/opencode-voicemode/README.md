@@ -71,7 +71,9 @@ Copy-Item .\integrations\opencode-voicemode\voice.md "$env:USERPROFILE\.config\o
 
 Then edit `opencode.json`:
 
-* `VOICEMODE_STT_MODEL`: `tsasr-<your profile>` (see step 4 for the list).
+* `VOICEMODE_STT_MODEL`: leave it at `tsasr-active`. The server then transcribes whichever voice is picked as
+  active in its web page (step 4), and you switch speakers there without restarting opencode. Put
+  `tsasr-<profile>` here instead only if this computer must always use one fixed voice.
 * `VOICEMODE_STT_BASE_URLS`: keep `http://127.0.0.1:8001/v1` when you use the SSH tunnel; put the server address
   here if you reach it directly.
 
@@ -89,7 +91,15 @@ Start `scripts\start_tunnel.bat` and keep the window open. Then:
 curl.exe http://127.0.0.1:8001/v1/models
 ```
 
-The list shows the valid `tsasr-<profile>` ids. If yours is missing, enroll first (web UI, or `POST /v1/profiles`).
+Open **http://127.0.0.1:8001** in a browser (the server's web page, through the same tunnel). Under
+"Target voice":
+
+* **Active profile**: pick your voice. This is what `tsasr-active` transcribes; the line below the picker confirms
+  it (`API model "tsasr-active" → <name>`).
+* Not enrolled yet: type an id in "New / update profile id", press **● Record voice**, speak alone for 15-30 s,
+  press **■ Stop & save**. The new voice becomes the active one.
+
+Then `curl.exe http://127.0.0.1:8001/v1/models` lists `tsasr-active` first (with the profile it points to).
 
 ### 5. Run
 
@@ -99,6 +109,22 @@ opencode mcp list
 
 Expected: `✓ voicemode connected`. Start opencode, type `/voice`, talk, then stay silent for 3 s. Say
 "结束语音" / "stop voice" to leave voice mode.
+
+## Switching speakers and enrolling new ones
+
+With `VOICEMODE_STT_MODEL=tsasr-active` nothing on the opencode side changes:
+
+* **Switch**: pick another voice under "Active profile" in the web page. It applies from the next sentence; no
+  restart. Without the browser: `curl.exe -F profile=alice http://127.0.0.1:8001/v1/profiles/active`
+  (empty `profile=` clears it).
+* **Enroll**: record in the web page as in step 4, or upload a clip:
+  `curl.exe -F file=@me.wav -F profile=alice -F name=Alice http://127.0.0.1:8001/v1/profiles`, then make it active.
+* The choice is stored on the server (`models/active_state.json`) and survives a server restart. It is shared:
+  every client that sends `tsasr-active` follows it.
+* `active` itself is reserved and cannot be used as a profile id.
+
+Needs a server with this feature (run `git pull` on the server and restart it). On an older server
+`tsasr-active` answers 400 "no voice profile matches"; use `tsasr-<profile>` there.
 
 ---
 
@@ -158,7 +184,8 @@ curl.exe http://127.0.0.1:8001/v1/models
 ```
 
 * Connection refused: tunnel not running, or port 8001 used by something else.
-* Your profile not listed: wrong server, or not enrolled yet.
+* `tsasr-active` not listed: no voice is active yet (pick one in the web page), or the server is older than
+  this feature.
 
 ### Layer 2: microphone
 
@@ -175,7 +202,7 @@ This is the most useful test. Set the same variables as in `opencode.json` for t
 `VOICEMODE_SAVE_AUDIO` so every recording is kept:
 
 ```powershell
-$env:PYTHONUTF8="1"; $env:VOICEMODE_STT_BASE_URLS="http://127.0.0.1:8001/v1"; $env:VOICEMODE_STT_MODEL="tsasr-YOUR_PROFILE"; $env:VOICEMODE_STT_AUDIO_FORMAT="wav"; $env:VOICEMODE_SKIP_TTS="true"; $env:VOICEMODE_SILENCE_THRESHOLD_MS="3000"; $env:VOICEMODE_SAVE_AUDIO="true"
+$env:PYTHONUTF8="1"; $env:VOICEMODE_STT_BASE_URLS="http://127.0.0.1:8001/v1"; $env:VOICEMODE_STT_MODEL="tsasr-active"; $env:VOICEMODE_STT_AUDIO_FORMAT="wav"; $env:VOICEMODE_SKIP_TTS="true"; $env:VOICEMODE_SILENCE_THRESHOLD_MS="3000"; $env:VOICEMODE_SAVE_AUDIO="true"
 ```
 
 ```powershell
@@ -187,7 +214,8 @@ Talk after `Listening ...` appears (it takes a few seconds), then stay silent. T
 | Last line / log | Meaning | Fix |
 |---|---|---|
 | `No speech detected` | VoiceMode's own VAD heard nothing | Layer 2 (wrong mic), mic muted, too far away |
-| `400 ... no voice profile matches model` | `VOICEMODE_STT_MODEL` is not a valid profile | Use an id from Layer 1 |
+| `400 ... no active profile is set` | nothing picked as active | Pick a voice in the web page (step 4) |
+| `400 ... no voice profile matches model` | wrong model id, or a server without `tsasr-active` | Use an id from Layer 1, or update the server |
 | Connection error to 8001 | Server not reachable | Layer 1 |
 | Recorded, but empty text | tsasr rejected your voice (speaker filter) or STT heard nothing | Check the saved clip below |
 | Your words | Everything works; go to Layer 4 | |
@@ -196,7 +224,7 @@ Recordings are saved in `%USERPROFILE%\.voicemode\audio\`. Play the newest one t
 To see why tsasr dropped it, send that clip yourself and look at `rejected` (speaker score below the threshold):
 
 ```powershell
-curl.exe -F "file=@$env:USERPROFILE\.voicemode\audio\<file>.wav" -F model=tsasr-YOUR_PROFILE -F response_format=verbose_json http://127.0.0.1:8001/v1/audio/transcriptions
+curl.exe -F "file=@$env:USERPROFILE\.voicemode\audio\<file>.wav" -F model=tsasr-active -F response_format=verbose_json http://127.0.0.1:8001/v1/audio/transcriptions
 ```
 
 If your voice is rejected, re-enroll on this microphone, or lower `pipeline.similarity_threshold` on the server.

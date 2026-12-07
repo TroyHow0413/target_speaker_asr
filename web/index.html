@@ -97,6 +97,7 @@
     <button id="btn-del" class="secondary">Delete profile</button>
   </div>
   <p id="msg"></p>
+  <small id="active-info" style="display:block;margin-bottom:6px"></small>
   <small style="color:var(--muted)">Record 10–30 s of the target person speaking alone in a quiet place.</small>
 </section>
 
@@ -272,8 +273,24 @@ function fillProfiles() {
   sel.innerHTML = '';
   for (const p of state.profiles) sel.append(new Option(`${p.name}${p.duration_s ? ' (' + p.duration_s + 's)' : ''}`, p.id));
   if (!state.profiles.length) sel.append(new Option('— none yet: record or upload a voice —', ''));
-  if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+  // nothing active yet: show a placeholder so picking the first voice is a real change
+  if (state.profiles.length && !state.active_profile) sel.prepend(new Option('— pick the active voice —', ''));
+  // the server's active profile wins: it is what model "tsasr-active" (e.g. VoiceMode) transcribes
+  const want = state.active_profile || (state.profiles.length ? '' : prev);
+  if ([...sel.options].some(o => o.value === want)) sel.value = want;
+  const act = state.profiles.find(p => p.id === state.active_profile);
+  $('active-info').textContent = act ? `API model "tsasr-active" → ${act.name} (switching here applies to the next request)`
+    : 'API model "tsasr-active" → none yet: pick a profile above';
 }
+
+async function setActiveProfile(pid) {
+  try {
+    await api('/api/active_profile', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({profile: pid || null})});
+  } catch (e) { say('could not set active profile: ' + e.message, true); }
+  await refresh();
+}
+$('sel-profile').onchange = () => setActiveProfile($('sel-profile').value);
 
 async function refresh() {
   state = await api('/api/state');
@@ -397,7 +414,7 @@ async function uploadEnroll(blob, filename) {
     const r = await api('/api/enroll', {method: 'POST', body: fd});
     say(`Saved "${r.profile}": ${r.speech_seconds}s of speech, consistency ${r.report.consistency}.` + (r.warning ? ' ⚠ ' + r.warning : ''), !!r.warning);
     $('new-profile').value = '';
-    await refresh(); $('sel-profile').value = r.profile;
+    await setActiveProfile(r.profile);   // a new or re-recorded voice becomes the active one
   } catch (e) { say(e.message, true); }
 }
 

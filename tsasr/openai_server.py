@@ -6,12 +6,15 @@
     GET  /v1/models                 (one entry per enrolled profile)
     GET  /v1/profiles               (enrolled speakers with name / duration / dates / model id)
     POST /v1/profiles               (multipart: file, profile, name, append) enroll or re-enroll a speaker
+    POST /v1/profiles/active        (multipart/form: profile; empty clears) choose the speaker for "tsasr-active"
     DELETE /v1/profiles/{id}        remove a speaker
 
 Served by run_server_openai.py next to the web UI (same port, same engine). Point any client that
 supports a custom OpenAI STT endpoint at  http://<host>:8001/v1
 `model` selects the voice profile:  "tsasr-alice" or "alice" -> profile `alice`;
-anything else (e.g. "whisper-1") -> the default profile (openai.default_profile / --profile).
+"tsasr-active" -> the active profile, switchable at run time in the web UI or via POST /v1/profiles/active
+(so a client with a fixed model id follows the switch without a restart);
+anything else (e.g. "whisper-1") -> the default profile (openai.default_profile / --profile), else the active one.
 """
 import asyncio
 import logging
@@ -24,6 +27,7 @@ from fastapi.responses import PlainTextResponse
 
 from .audio import load_audio_bytes
 from .base import SAMPLE_RATE
+from .engine import ACTIVE_ALIAS
 
 log = logging.getLogger("tsasr.openai")
 
@@ -52,28 +56,38 @@ def add_openai_routes(app, engine, cfg: dict, auth, default_profile: Optional[st
 
     def pick_profile(model: Optional[str]) -> str:
         m = (model or "").strip()
+        if m.removeprefix("tsasr-") == ACTIVE_ALIAS:
+            if engine.active_profile:
+                return engine.active_profile
+            if fallback_profile:
+                return fallback_profile
+            raise HTTPException(400, "model 'tsasr-active' but no active profile is set: pick one in the web UI "
+                                     "or POST /v1/profiles/active (form field `profile`).")
         for cand in (m, m.removeprefix("tsasr-")):
             try:
                 if cand and engine.store.exists(cand):
                     return cand
             except ValueError:  # not a valid profile id (e.g. "gpt-4o.transcribe") -> try the default
                 pass
-        if fallback_profile:
-            return fallback_profile
-        raise HTTPException(400, f"no voice profile matches model {model!r} and no default_profile is configured. "
-                                 f"Use model='tsasr-<profile>' (see GET /v1/models).")
+        if fallback_profile or engine.active_profile:
+            return fallback_profile or engine.active_profile
+        raise HTTPException(400, f"no voice profile matches model {model!r}, no default_profile is configured and "
+                                 f"no profile is active. Use model='tsasr-<profile>' (see GET /v1/models).")
 
     @app.get("/v1/models", dependencies=[Depends(auth)])
     async def models():
         data = [{"id": f"tsasr-{p['id'] if isinstance(p, dict) else p}", "object": "model", "owned_by": "tsasr"}
                 for p in engine.store.list()]
+        if engine.active_profile:
+            data.insert(0, {"id": f"tsasr-{ACTIVE_ALIAS}", "object": "model", "owned_by": "tsasr",
+                            "profile": engine.active_profile})
         return {"object": "list", "data": data}
 
     def profile_entry(pid: str) -> dict:
         m = engine.store.meta(pid)
         return {"id": pid, "model": f"tsasr-{pid}", "name": m.get("name", pid),
                 "duration_s": m.get("duration_s"), "created": m.get("created"), "updated": m.get("updated"),
-                "default": pid == fallback_profile}
+                "default": pid == fallback_profile, "active": pid == engine.active_profile}
 
     def profile_id(raw: str) -> str:
         # accept the model id too ("tsasr-alice" -> "alice"), so clients can pass back what they listed
@@ -83,7 +97,18 @@ def add_openai_routes(app, engine, cfg: dict, auth, default_profile: Optional[st
     @app.get("/v1/profiles", dependencies=[Depends(auth)])
     async def list_profiles():
         data = [profile_entry(p["id"]) for p in engine.store.list()]
-        return {"object": "list", "default": fallback_profile, "data": data}
+        return {"object": "list", "default": fallback_profile, "active": engine.active_profile, "data": data}
+
+    @app.post("/v1/profiles/active", dependencies=[Depends(auth)])
+    async def set_active(profile: Optional[str] = Form(None)):
+        """Choose which speaker model "tsasr-active" transcribes; an empty `profile` clears it."""
+        try:
+            pid = engine.set_active_profile(profile_id(profile or ""))
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return {"active": pid, "model": f"tsasr-{ACTIVE_ALIAS}"}
 
     @app.post("/v1/profiles", dependencies=[Depends(auth)])
     async def enroll_profile(file: UploadFile = File(...), profile: str = Form(...),
@@ -91,6 +116,8 @@ def add_openai_routes(app, engine, cfg: dict, auth, default_profile: Optional[st
         """Enroll a new target speaker from an uploaded clip (10-30 s of clean single-speaker speech works
         best). Re-using an id replaces that voice, or extends it with append=true."""
         pid = profile_id(profile)
+        if pid == ACTIVE_ALIAS:
+            raise HTTPException(400, f"'{ACTIVE_ALIAS}' is reserved (model 'tsasr-{ACTIVE_ALIAS}'); pick another profile id")
         data = await file.read()
         if not data:
             raise HTTPException(400, "empty audio file")

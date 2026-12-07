@@ -90,7 +90,10 @@ uv run python run_server_openai.py --profile alice          # UI: http://localho
   (override `state_file` in `config.yaml`). It only stores what you changed, so other `config.yaml` values still apply. A saved
   model that no longer loads falls back to `config.yaml`. Delete the file to reset to `config.yaml`.
 * **Client settings:** base URL `http://<PC-IP>:8001/v1`, API key = `server.token` (anything if no token), model = `tsasr-alice`
-  (or `alice`). Any other model name (e.g. `whisper-1`) uses `--profile` / `openai.default_profile`. `GET /v1/models` lists profiles.
+  (or `alice`), or `tsasr-active` = the voice picked as "Active profile" in the web UI (switch it there, or with
+  `POST /v1/profiles/active`, and clients with a fixed model id follow on their next request; saved in `state_file`).
+  Any other model name (e.g. `whisper-1`) uses `--profile` / `openai.default_profile`, else the active voice.
+  `GET /v1/models` lists `tsasr-active` (when set) and every profile. `active` cannot be used as a profile id.
 * **Manage speakers over the API** (no browser needed). Each enrolled speaker is one model, so a client switches speaker by
   changing `model`; new speakers show up without a restart.
 
@@ -98,6 +101,7 @@ uv run python run_server_openai.py --profile alice          # UI: http://localho
   curl.exe http://<PC-IP>:8001/v1/profiles                                                   # list: id, model, name, duration, dates, default
   curl.exe -X POST http://<PC-IP>:8001/v1/profiles -F "file=@bob.wav" -F "profile=bob" -F "name=Bob"   # enroll -> model tsasr-bob
   curl.exe -X DELETE http://<PC-IP>:8001/v1/profiles/bob                                    # remove
+  curl.exe -X POST http://<PC-IP>:8001/v1/profiles/active -F "profile=bob"                  # tsasr-active -> bob (empty clears)
   ```
 
   The clip should hold 10-30 s of clean speech from that one person (at least `enrollment.min_speech_seconds`). Re-using an id
