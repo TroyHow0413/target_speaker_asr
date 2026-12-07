@@ -244,4 +244,8 @@ their bundled YAML. Fix once:
    ```
 3. Always set `PYTHONUTF8=1` (already in `opencode.json` and the Layer 3 command).
 
+If opencode shows `voicemode` as failed with `UnicodeDecodeError: 'utf-8' codec can't decode byte ...` in
+`load_voicemode_env`, step 2 was skipped (or VoiceMode rewrote the file in GBK). Run step 2 again. It is safe only
+while the file is still GBK, which that error confirms; do not run it on a file that already loads.
+
 English Windows and WSL do not need this; `PYTHONUTF8=1` is harmless there.
