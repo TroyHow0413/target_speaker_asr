@@ -1,0 +1,20 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "voicemode": {
+      "type": "local",
+      "command": ["uvx", "--from", "voice-mode==9.2.1", "voicemode-mcp-launcher"],
+      "enabled": true,
+      "timeout": 30000,
+      "environment": {
+        "PYTHONUTF8": "1",
+        "VOICEMODE_STT_BASE_URLS": "http://127.0.0.1:8001/v1",
+        "VOICEMODE_STT_MODEL": "tsasr-YOUR_PROFILE",
+        "VOICEMODE_STT_AUDIO_FORMAT": "wav",
+        "VOICEMODE_SKIP_TTS": "true",
+        "VOICEMODE_SILENCE_THRESHOLD_MS": "3000",
+        "VOICEMODE_DEFAULT_LISTEN_DURATION": "120"
+      }
+    }
+  }
+}
